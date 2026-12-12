@@ -6,7 +6,7 @@
 Under dev auth every other route answers as an admin with no credentials, so
 tunnelling the backend port directly would publish the whole config API. This
 gate passes ``POST /webhooks/chat/<provider>`` through byte-for-byte (Slack signs the raw
-body) and returns 404 for everything else.
+body, Teams sends a signed token) and returns 404 for everything else.
 """
 
 from __future__ import annotations
@@ -22,6 +22,8 @@ import httpx
 ALLOWED_PATH = re.compile(r"/webhooks/chat/[a-z_]+")
 FORWARDED_HEADERS = frozenset(
     {
+        # Teams signs each request with a token here; Slack signs the body.
+        "authorization",
         "content-type",
         "user-agent",
         "x-slack-signature",

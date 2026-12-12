@@ -289,3 +289,50 @@ async def test_an_unknown_connector_cannot_be_tested(connector: str) -> None:
     check = await _tester().test("demo", connector, {})
 
     assert check.ok is False
+
+
+_TEAMS_BOT = {
+    "app_id": "11111111-1111-1111-1111-111111111111",
+    "directory_tenant_id": "22222222-2222-2222-2222-222222222222",
+    "app_password": "stored",
+}
+_TEAMS_TOKEN_URL = (
+    f"https://login.microsoftonline.com/{_TEAMS_BOT['directory_tenant_id']}/oauth2/v2.0/token"
+)
+
+
+@respx.mock
+async def test_teams_chat_signs_in_and_reads_the_directory() -> None:
+    token = respx.post(_TEAMS_TOKEN_URL).mock(
+        return_value=httpx.Response(200, json={"access_token": "t"})
+    )
+    graph = respx.get(url__startswith="https://graph.microsoft.com/v1.0/users").mock(
+        return_value=httpx.Response(200, json={"value": []})
+    )
+
+    check = await _tester().test("demo", "teams_bot", _TEAMS_BOT)
+
+    assert check.ok is True
+    assert token.call_count == 2
+    assert graph.calls.last.request.headers["authorization"] == "Bearer t"
+
+    graph.mock(return_value=httpx.Response(403))
+    refused = await _tester().test("demo", "teams_bot", _TEAMS_BOT)
+    assert refused.ok is False
+    assert "User.Read.All" in refused.message
+
+
+@respx.mock
+async def test_teams_chat_reports_refused_credentials_and_a_tenant_that_is_no_id() -> None:
+    respx.post(_TEAMS_TOKEN_URL).mock(
+        return_value=httpx.Response(401, json={"error_description": "AADSTS7000215 stored"})
+    )
+
+    refused = await _tester().test("demo", "teams_bot", _TEAMS_BOT)
+    assert refused.message == "Microsoft refused the app ID, client secret or tenant ID."
+
+    domain = await _tester().test(
+        "demo", "teams_bot", {**_TEAMS_BOT, "directory_tenant_id": "acme.onmicrosoft.com"}
+    )
+    assert domain.ok is False
+    assert domain.message.startswith("The tenant ID must be an ID")

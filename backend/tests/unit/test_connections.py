@@ -799,6 +799,7 @@ def test_the_fields_that_route_a_secret_are_its_address_encryption_and_sign_in()
         "slack": [],
         "email": ["host", "port", "security", "username"],
         "teams": [],
+        "teams_bot": ["app_id", "directory_tenant_id"],
         "google_calendar": ["base_url"],
     }
     # A secret is sent to every address field, so a new one must route secrets too.

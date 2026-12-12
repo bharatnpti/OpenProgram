@@ -664,6 +664,30 @@ const SPECS = [
     ],
   },
   {
+    connector: "teams_bot",
+    name: "Microsoft Teams chat",
+    description:
+      "Check-in messages and the member directory, for organisations that use Teams instead of Slack. Used when the server's chat provider is Teams.",
+    purposes: ["chat"],
+    exclusive_group: null,
+    fields: [
+      f("app_id", "App ID", "text", {
+        required: true,
+        placeholder: "00000000-0000-0000-0000-000000000000",
+        help: "The Application (client) ID of the bot's app registration in Microsoft Entra.",
+      }),
+      f("directory_tenant_id", "Tenant ID", "text", {
+        required: true,
+        placeholder: "00000000-0000-0000-0000-000000000000",
+        help: "The Directory (tenant) ID shown next to the App ID, not a domain name.",
+      }),
+      f("app_password", "Client secret", "secret", {
+        required: true,
+        help: "The secret's value, from the app registration's Certificates & secrets page.",
+      }),
+    ],
+  },
+  {
     connector: "google_calendar",
     name: "Google Calendar",
     description: "Out-of-office days, so a missing check-in on leave is not read as silence.",
@@ -748,6 +772,7 @@ const ROUTES_SECRETS = {
   github: ["base_url"],
   google_calendar: ["base_url"],
   email: ["host", "port", "security", "username"],
+  teams_bot: ["app_id", "directory_tenant_id"],
 };
 
 const labelList = (labels) =>

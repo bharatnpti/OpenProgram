@@ -16,6 +16,7 @@ Three principles run through the whole system:
 - Guardrails: what the agent may say, do and spend → [docs/guardrails.md](docs/guardrails.md)
 - Low-level designs → [docs/lld/](docs/lld/)
 - Slack setup → [docs/ops/slack-setup.md](docs/ops/slack-setup.md)
+- Microsoft Teams setup → [docs/ops/teams-setup.md](docs/ops/teams-setup.md)
 - Local demo with a populated tenant → [docs/ops/local-demo.md](docs/ops/local-demo.md)
 - Database connections and their budget → [docs/ops/database-connections.md](docs/ops/database-connections.md)
 - Demo videos, English and Hindi → [Demo videos](#demo-videos)
@@ -144,8 +145,8 @@ One port per capability, many swappable adapters:
 
 | Port | Capability | Adapters |
 |---|---|---|
-| `ChatProvider` | DM / threaded conversation | Slack, mock-Slack simulator, fake |
-| `DirectoryProvider` | user directory sync | Slack, fake |
+| `ChatProvider` | DM / threaded conversation | Slack, Microsoft Teams, mock-Slack simulator, fake |
+| `DirectoryProvider` | user directory sync | Slack, Microsoft Entra (Teams), fake |
 | `IssueTracker` | issues, transitions, comments | Jira |
 | `VcsProvider` | repos, commits, PRs | GitHub, GitLab |
 | `CalendarProvider` | availability, PTO, timezone | Google |
@@ -226,7 +227,8 @@ rollup. Anyone may read and answer their own thread; the roster sidebar, the
 tenant-wide transcript and history reset need `manage_config`. The
 `/test/chat-simulator/*` endpoints are the same surface for scripts. Details in
 [mock-slack.md](mock-slack.md); for real Slack, follow
-[docs/ops/slack-setup.md](docs/ops/slack-setup.md).
+[docs/ops/slack-setup.md](docs/ops/slack-setup.md), and for Microsoft Teams
+[docs/ops/teams-setup.md](docs/ops/teams-setup.md).
 
 ### Demoing the whole product on one machine
 
@@ -255,7 +257,7 @@ All settings are `OPENPROGRAM_`-prefixed pydantic-settings, documented in [.env.
 | `OPENPROGRAM_AUTH_PROVIDER` | `dev` (unauthenticated admin, local only) or `oidc_bff` (cookie-based OIDC BFF) |
 | `OPENPROGRAM_CONSOLE_URL` | the console's public address for links in what OpenProgram sends (the day report's "Open in OpenProgram", which opens the report's own page, `/reports/<project>/daily?report=<id>`, that every role may open); unset, `OPENPROGRAM_AUTH_FRONTEND_URL` is used. Outside `local` a local address (localhost, 127.0.0.1, [::1], *.localhost) is never linked, so set it in every deployment |
 | `OPENPROGRAM_WORKFLOW_PROVIDER` | `dbos` or `temporal` |
-| `OPENPROGRAM_CHAT_PROVIDER` | `slack`, `mock_slack`, or `fake` |
+| `OPENPROGRAM_CHAT_PROVIDER` | the switch between Slack and Microsoft Teams: `slack` (the default) or `teams`; `mock_slack` and `fake` are for local use. The member directory follows it unless `OPENPROGRAM_DIRECTORY_PROVIDER` is set |
 | `OPENPROGRAM_ISSUE_TRACKER_PROVIDER` / `VCS_PROVIDER` / `CALENDAR_PROVIDER` | `jira` / `github`\|`gitlab` / `google` |
 | `OPENPROGRAM_CHECKIN_FANOUT_ENABLED` | the scheduled send of check-ins (`true` by default). `false` removes the `openprogram-checkin-fanout` schedule, and the reconcile catch-up (`OPENPROGRAM_CHECKIN_RECONCILE_ENABLED`, which runs only while both are on), when the worker starts; a run the runtime still fires asks nobody. `send.kind` is then `off`, and the console says check-ins aren't sent on a schedule. An admin's dispatch of one member's check-in still works. Use it, not a pause by hand, which the next restart resumes |
 | `OPENPROGRAM_CHECKIN_FANOUT_CRON` | when daily check-ins go out — one schedule for the whole tenant, read in UTC (`30 9 * * 1-5`, 09:30 UTC Monday to Friday, by default); each member's check-in days are honoured, but a per-member check-in time is stored and not used. The check-in preference API returns it as `send`, and the console names it in UTC and on the viewer's clock |
@@ -301,7 +303,7 @@ Install every app first (`make frontend-install frontend-v2-install frontend-v3-
 | Suite | What it covers |
 |---|---|
 | `backend/tests/unit` | services, agents, parsing, settings, architecture boundaries |
-| `backend/tests/contract` | each adapter against its port contract (Slack, Jira, GitHub, GitLab, Google Calendar) |
+| `backend/tests/contract` | each adapter against its port contract (Slack, Teams, Jira, GitHub, GitLab, Google Calendar) |
 | `backend/tests/integration` | container-backed flows (`OPENPROGRAM_RUN_INTEGRATION=1`) |
 | `backend/tests/bdd` | Gherkin scenarios for check-in, reply parsing, reliability, access control; some need the running simulator/LLM |
 | `make ui-bdd` | Playwright-backed Mock Slack UI scenarios (`OPENPROGRAM_RUN_UI_BDD=1`) |
@@ -321,6 +323,6 @@ CI (`.github/workflows/ci.yml`) runs backend lint+types+tests, integration, lint
 | [infra/](infra) | container, Prometheus, Grafana, OTel, and LiteLLM configuration |
 | [scripts/](scripts) | mock LLM and local helper scripts |
 | [docs/lld/](docs/lld) | low-level designs per seam |
-| [docs/ops/](docs/ops) | Slack setup, the local demo, database connections |
+| [docs/ops/](docs/ops) | Slack and Teams setup, the local demo, database connections |
 | [docker-compose.yml](docker-compose.yml) | full local stack with opt-in profiles |
 | [Makefile](Makefile) | every task above |

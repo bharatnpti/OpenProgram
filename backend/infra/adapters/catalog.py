@@ -17,6 +17,11 @@ from core.ports.readiness import ReadinessProbe
 from core.ports.vcs import VcsProvider
 from core.ports.workflows import RollupRefresher, WorkflowScheduler, WorkflowWorker
 from infra.adapters.calendar.google_adapter import GoogleCalendarAdapter
+from infra.adapters.chat.conversation_cache import (
+    ConversationCache,
+    InMemoryConversationCache,
+    RedisConversationCache,
+)
 from infra.adapters.chat.fake import FakeChatProvider, FakeChatWebhookMapper
 from infra.adapters.chat.mock_slack import (
     InMemoryMockSlackStore,
@@ -34,8 +39,6 @@ from infra.adapters.chat.send_once import (
 from infra.adapters.chat.slack import (
     DisabledSlackHttpClient,
     HttpSlackClient,
-    InMemoryConversationCache,
-    RedisConversationCache,
     SlackChatAdapter,
 )
 from infra.adapters.chat.slack_connection import (
@@ -51,6 +54,15 @@ from infra.adapters.chat.slack_socket import (
     SlackSocketModeListener,
     SocketHeartbeatReadinessProbe,
 )
+from infra.adapters.chat.teams import HttpTeamsClient, TeamsChatAdapter, TeamsChatWebhookMapper
+from infra.adapters.chat.teams_connection import (
+    BOT_SCOPE,
+    GRAPH_SCOPE,
+    TeamsApi,
+    TeamsCredentialSource,
+    TeamsCredentialsReadinessProbe,
+    TeamsTokenCache,
+)
 from infra.adapters.connections.routing import (
     TenantRoutedCalendarProvider,
     TenantRoutedIssueTracker,
@@ -59,6 +71,7 @@ from infra.adapters.connections.routing import (
 from infra.adapters.directory.fake import FakeDirectoryProvider
 from infra.adapters.directory.mock_slack import MockSlackDirectoryProvider
 from infra.adapters.directory.slack import SlackDirectoryProvider
+from infra.adapters.directory.teams import TeamsDirectoryProvider
 from infra.adapters.github.github_adapter import GitHubVcsAdapter
 from infra.adapters.gitlab.gitlab_adapter import GitLabVcsAdapter
 from infra.adapters.integrations.fake import (
@@ -112,6 +125,7 @@ def build_chat_provider(
     mock_slack_store: MockSlackStore | None = None,
     connections: ConnectionResolver | None = None,
     send_cap: DailySendCap | None = None,
+    teams_tokens: TeamsTokenCache | None = None,
 ) -> ChatProvider:
     if settings.chat_provider == "fake":
         return FakeChatProvider(tenant_id=settings.tenant_id)
@@ -122,30 +136,44 @@ def build_chat_provider(
             rate_limiter=_chat_rate_limiter(settings, redis_client),
             send_cap=send_cap or build_chat_send_cap(settings, redis_client),
         )
-    http_client = _slack_http_client(settings, connections)
-    conversation_cache = (
-        InMemoryConversationCache()
-        if settings.runtime_mode == "memory"
-        else RedisConversationCache(
+    if settings.chat_provider == "teams":
+        return TeamsChatAdapter(
             tenant_id=settings.tenant_id,
-            client=_required_redis(redis_client),
+            client=HttpTeamsClient(
+                api=_teams_api(settings, connections, teams_tokens, BOT_SCOPE),
+                service_url=settings.teams_service_url,
+            ),
+            rate_limiter=_chat_rate_limiter(settings, redis_client),
+            conversation_cache=_conversation_cache(settings, redis_client),
+            send_once_store=_send_once_store(settings, redis_client),
+            send_cap=send_cap or build_chat_send_cap(settings, redis_client),
         )
-    )
-    send_once_store: SendOnceStore = (
-        InMemorySendOnceStore()
-        if settings.runtime_mode == "memory"
-        else RedisSendOnceStore(
-            client=_required_redis(redis_client),
-            ttl_seconds=settings.chat_send_once_ttl_seconds,
-        )
-    )
     return SlackChatAdapter(
         tenant_id=settings.tenant_id,
-        http_client=http_client,
+        http_client=_slack_http_client(settings, connections),
         rate_limiter=_chat_rate_limiter(settings, redis_client),
-        conversation_cache=conversation_cache,
-        send_once_store=send_once_store,
+        conversation_cache=_conversation_cache(settings, redis_client),
+        send_once_store=_send_once_store(settings, redis_client),
         send_cap=send_cap or build_chat_send_cap(settings, redis_client),
+    )
+
+
+def _conversation_cache(settings: Settings, redis_client: Redis | None) -> ConversationCache:
+    if settings.runtime_mode == "memory":
+        return InMemoryConversationCache()
+    return RedisConversationCache(
+        tenant_id=settings.tenant_id,
+        client=_required_redis(redis_client),
+        provider=settings.chat_provider,
+    )
+
+
+def _send_once_store(settings: Settings, redis_client: Redis | None) -> SendOnceStore:
+    if settings.runtime_mode == "memory":
+        return InMemorySendOnceStore()
+    return RedisSendOnceStore(
+        client=_required_redis(redis_client),
+        ttl_seconds=settings.chat_send_once_ttl_seconds,
     )
 
 
@@ -164,17 +192,23 @@ def effective_directory_provider(settings: Settings) -> str:
         return "mock_slack"
     if settings.runtime_mode == "memory" or settings.directory_provider == "fake":
         return "fake"
-    return "slack"
+    return settings.directory_provider
 
 
 def build_directory_provider(
-    settings: Settings, connections: ConnectionResolver | None = None
+    settings: Settings,
+    connections: ConnectionResolver | None = None,
+    teams_tokens: TeamsTokenCache | None = None,
 ) -> DirectoryProvider:
     provider = effective_directory_provider(settings)
     if provider == "mock_slack":
         return MockSlackDirectoryProvider()
     if provider == "fake":
         return FakeDirectoryProvider()
+    if provider == "teams":
+        return TeamsDirectoryProvider(
+            api=_teams_api(settings, connections, teams_tokens, GRAPH_SCOPE)
+        )
     return SlackDirectoryProvider(http_client=_slack_http_client(settings, connections))
 
 
@@ -185,6 +219,8 @@ def build_chat_webhook_mapper(settings: Settings, provider: str) -> ChatWebhookM
         from infra.adapters.chat.slack import SlackChatWebhookMapper
 
         return SlackChatWebhookMapper(tenant_id=settings.tenant_id)
+    if provider == "teams":
+        return TeamsChatWebhookMapper(tenant_id=settings.tenant_id)
     return None
 
 
@@ -252,6 +288,33 @@ def slack_credentials(
         bot_token=settings.slack_bot_token,
         app_token=settings.slack_app_token,
         signing_secret=settings.slack_signing_secret,
+    )
+
+
+def teams_credentials(
+    settings: Settings, connections: ConnectionResolver | None
+) -> TeamsCredentialSource:
+    return TeamsCredentialSource(
+        tenant_id=settings.tenant_id,
+        connections=connections,
+        app_id=settings.teams_app_id,
+        app_password=settings.teams_app_password,
+        directory_tenant_id=settings.teams_tenant_id,
+    )
+
+
+def _teams_api(
+    settings: Settings,
+    connections: ConnectionResolver | None,
+    tokens: TeamsTokenCache | None,
+    scope: str,
+) -> TeamsApi:
+    # Credentials may be set in the console at any time, so they are read per
+    # call, and missing ones are reported by the call that needed them.
+    return TeamsApi(
+        credentials=teams_credentials(settings, connections),
+        tokens=tokens if tokens is not None else TeamsTokenCache(),
+        scope=scope,
     )
 
 
@@ -512,6 +575,10 @@ def build_readiness_probes(
         "llm_provider": _llm_readiness_probe(settings, llm_history),
         "llm_trace": _llm_trace_readiness_probe(settings),
     }
+    if "teams" in {settings.chat_provider, settings.directory_provider}:
+        probes["teams_provider"] = TeamsCredentialsReadinessProbe(
+            credentials=teams_credentials(settings, connections)
+        )
     if settings.slack_socket_mode:
         probes["slack_socket"] = SocketHeartbeatReadinessProbe(
             _slack_socket_heartbeat(settings, redis_client_factory())

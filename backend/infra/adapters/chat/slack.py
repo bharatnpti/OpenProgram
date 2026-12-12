@@ -9,13 +9,21 @@ from uuid import uuid4
 
 import httpx
 from opentelemetry import trace
-from redis.asyncio import Redis
 
 from core.domain.errors import ProviderConfigurationError, ProviderUnavailable
 from core.domain.messaging import ChatUserRef, InboundMessage, OutboundMessage
+from infra.adapters.chat.conversation_cache import (
+    ConversationCache,
+    InMemoryConversationCache,
+)
 from infra.adapters.chat.rate_limit import RateLimiter
 from infra.adapters.chat.send_cap import DailySendCap, InMemoryDailySendCap
-from infra.adapters.chat.send_once import InMemorySendOnceStore, SendOnceStore
+from infra.adapters.chat.send_once import (
+    InMemorySendOnceStore,
+    SendOnceStore,
+    idempotency_key,
+    post_once,
+)
 from infra.adapters.chat.slack_text import plain_text, without_broadcast_mentions
 
 _tracer = trace.get_tracer("openprogram.adapters.chat.slack")
@@ -40,43 +48,6 @@ class SlackHttpClient(Protocol):
     async def list_users(self, cursor: str | None = None) -> Mapping[str, object]: ...
 
 
-class ConversationCache(Protocol):
-    async def get(self, user_id: str) -> str | None: ...
-
-    async def put(self, user_id: str, channel_id: str) -> None: ...
-
-
-@dataclass
-class InMemoryConversationCache:
-    _threads: dict[str, str] = field(default_factory=dict)
-
-    async def get(self, user_id: str) -> str | None:
-        with _tracer.start_as_current_span("slack.conversation_cache.memory.get"):
-            return self._threads.get(user_id)
-
-    async def put(self, user_id: str, channel_id: str) -> None:
-        with _tracer.start_as_current_span("slack.conversation_cache.memory.put"):
-            self._threads[user_id] = channel_id
-
-
-@dataclass(frozen=True)
-class RedisConversationCache:
-    tenant_id: str
-    client: Redis
-
-    async def get(self, user_id: str) -> str | None:
-        with _tracer.start_as_current_span("slack.conversation_cache.redis.get"):
-            value = await self.client.get(self._key(user_id))
-            return value if isinstance(value, str) and value else None
-
-    async def put(self, user_id: str, channel_id: str) -> None:
-        with _tracer.start_as_current_span("slack.conversation_cache.redis.put"):
-            await self.client.set(self._key(user_id), channel_id)
-
-    def _key(self, user_id: str) -> str:
-        return f"openprogram:slack:conversation:{self.tenant_id}:{user_id}"
-
-
 @dataclass
 class SlackChatAdapter:
     tenant_id: str
@@ -93,53 +64,26 @@ class SlackChatAdapter:
 
     async def send_dm(self, user: ChatUserRef, message: OutboundMessage) -> str:
         with _tracer.start_as_current_span("slack.send_dm"):
-            # Honor idempotency_key so a workflow-step retry after a successful post
-            # (but before the send was recorded) returns the first ts instead of
-            # posting a duplicate DM. chat.postMessage has no native dedup. The key
-            # is claimed before the post, so of two senders racing with one key
-            # only one posts and the other returns its ts.
-            idempotency_key = _idempotency_key(message)
-            if idempotency_key is not None:
-                existing = await self._claim_or_sent(idempotency_key)
-                if existing is not None:
-                    return existing
-            try:
-                await self.rate_limiter.acquire(f"chat:{self.tenant_id}:{user.external_id}")
-                await self.send_cap.take(self.tenant_id, user.external_id)
-                channel_id = await self.conversation_cache.get(user.external_id)
-                if channel_id is None:
-                    channel_id = await self.open_thread(user)
-                message_id = await self.http_client.post_message(
-                    channel_id, without_broadcast_mentions(message.text)
-                )
-            except BaseException:
-                if idempotency_key is not None:
-                    # Nothing was posted that we know of: a retry may send.
-                    await self.send_once_store.release(self.tenant_id, idempotency_key)
-                raise
-            if idempotency_key is not None:
-                await self.send_once_store.put(self.tenant_id, idempotency_key, message_id)
-            return message_id
+            # chat.postMessage has no native dedup: the send-once guard is what
+            # keeps a retried workflow step from posting a second DM.
+            return await post_once(
+                self.send_once_store,
+                self.tenant_id,
+                idempotency_key(message),
+                lambda: self._post(user, message),
+                wait_seconds=self.send_once_wait_seconds,
+                poll_seconds=self.send_once_poll_seconds,
+            )
 
-    async def _claim_or_sent(self, idempotency_key: str) -> str | None:
-        """None once this sender holds the key; the first ts when it was sent already.
-
-        A key claimed by a send still in flight is waited for: its ts once it
-        is recorded, or the key itself once that send failed or its claim
-        lapsed. Raises ProviderUnavailable, nothing posted, if neither comes.
-        """
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + self.send_once_wait_seconds
-        while True:
-            if await self.send_once_store.claim(self.tenant_id, idempotency_key):
-                return None
-            existing = await self.send_once_store.get(self.tenant_id, idempotency_key)
-            if existing is not None:
-                return existing
-            if loop.time() >= deadline:
-                msg = "slack DM with this idempotency key is still being sent"
-                raise ProviderUnavailable(msg)
-            await asyncio.sleep(self.send_once_poll_seconds)
+    async def _post(self, user: ChatUserRef, message: OutboundMessage) -> str:
+        await self.rate_limiter.acquire(f"chat:{self.tenant_id}:{user.external_id}")
+        await self.send_cap.take(self.tenant_id, user.external_id)
+        channel_id = await self.conversation_cache.get(user.external_id)
+        if channel_id is None:
+            channel_id = await self.open_thread(user)
+        return await self.http_client.post_message(
+            channel_id, without_broadcast_mentions(message.text)
+        )
 
     async def open_thread(self, user: ChatUserRef) -> str:
         with _tracer.start_as_current_span("slack.open_thread"):
@@ -374,9 +318,4 @@ def _slack_configuration_error(path: str, error: str, payload: Mapping[str, obje
 
 def _optional_string(payload: Mapping[str, object], key: str) -> str | None:
     value = payload.get(key)
-    return value if isinstance(value, str) and value else None
-
-
-def _idempotency_key(message: OutboundMessage) -> str | None:
-    value = message.metadata.get("idempotency_key")
     return value if isinstance(value, str) and value else None

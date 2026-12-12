@@ -320,17 +320,17 @@ Functional requirements:
 
 Functional requirements:
 
-- The system shall provide a chat provider port and fake, Slack, and built-in chat implementations; Slack events shall arrive over HTTP webhooks or Socket Mode.
-- The system shall provide a chat webhook mapper and fake/Slack implementations.
+- The system shall provide a chat provider port and fake, Slack, Microsoft Teams, and built-in chat implementations; Slack events shall arrive over HTTP webhooks or Socket Mode, Teams messages over HTTP webhooks.
+- The system shall provide a chat webhook mapper and fake/Slack/Teams implementations.
 - The system shall provide an issue tracker port and fake/Jira implementations.
 - The system shall provide a VCS port and fake/GitHub/GitLab implementations.
 - The system shall provide a calendar provider port and fake/Google Calendar implementations.
-- The system shall provide a directory provider and fake, Slack, and built-in chat directory implementations.
+- The system shall provide a directory provider and fake, Slack, Microsoft Entra (Teams), and built-in chat directory implementations.
 - The system shall provide an LLM provider and fake/LiteLLM implementations.
 - The system shall provide workflow scheduler/worker adapters for fake, DBOS, and Temporal modes.
 - The system shall use Redis for rate limiting and chat conversation caching when not in memory mode.
 - The system shall use encrypted secret storage for connector credentials.
-- Admins shall set up each integrated system from the Integrations tab, including how it signs in: Jira (Cloud with email and API token, or Data Center and Server with a personal access token or user name and password), GitLab or GitHub (one code host at a time), Slack (bot, app-level and signing tokens), email over SMTP, a Microsoft Teams channel webhook, and Google Calendar. Secrets shall be stored encrypted, never returned by any API, kept unless typed over or cleared, and removed with the connection.
+- Admins shall set up each integrated system from the Integrations tab, including how it signs in: Jira (Cloud with email and API token, or Data Center and Server with a personal access token or user name and password), GitLab or GitHub (one code host at a time), Slack (bot, app-level and signing tokens), Microsoft Teams chat (app ID, tenant ID and client secret), email over SMTP, a Microsoft Teams channel webhook, and Google Calendar. Secrets shall be stored encrypted, never returned by any API, kept unless typed over or cleared, and removed with the connection.
 - An admin shall test a connection, saved or not, before relying on it. A test shall answer with a fixed sentence and what the system reported (server, signed-in account, and for Jira its number fields to pick story points from), never an error's own text; only a test of the saved values shall be recorded. Testing Teams posts one test message.
 - A test of unsaved values shall use a stored secret only with the address and sign-in it was saved with (the address, the SMTP server, port and encryption, the sign-in method and the user). A test that changes one of them shall carry every secret it uses, typed again, or be refused with a plain sentence naming what changed, so a mistyped address never receives a stored secret. A secret, or a setting, cleared in the test shall be left out of it, never taken from what is stored.
 - A connection the tenant turned on shall win over the server's own settings, from the next call and without a restart; a connector the tenant has not turned on shall keep using the server's settings. Memory mode shall stay credential-free and never use tenant connections.

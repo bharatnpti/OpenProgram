@@ -1,10 +1,15 @@
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Protocol
 
 from opentelemetry import trace
 from redis.asyncio import Redis
+
+from core.domain.errors import ProviderUnavailable
+from core.domain.messaging import OutboundMessage
 
 _tracer = trace.get_tracer("openprogram.adapters.chat.send_once")
 
@@ -115,3 +120,62 @@ class RedisSendOnceStore:
 
     def _key(self, tenant_id: str, idempotency_key: str) -> str:
         return f"openprogram:chat:send-once:{tenant_id}:{idempotency_key}"
+
+
+def idempotency_key(message: OutboundMessage) -> str | None:
+    value = message.metadata.get("idempotency_key")
+    return value if isinstance(value, str) and value else None
+
+
+async def post_once(
+    store: SendOnceStore,
+    tenant_id: str,
+    key: str | None,
+    post: Callable[[], Awaitable[str]],
+    *,
+    wait_seconds: float,
+    poll_seconds: float,
+) -> str:
+    """Post a message at most once per idempotency key and return its message id.
+
+    A workflow-step retry after a successful post (but before the send was
+    recorded) gets the first message id back instead of posting again. The key
+    is claimed before the post, so of two senders racing with one key only one
+    posts and the other returns its id. Without a key it simply posts.
+    """
+    if key is None:
+        return await post()
+    existing = await _claim_or_sent(store, tenant_id, key, wait_seconds, poll_seconds)
+    if existing is not None:
+        return existing
+    try:
+        message_id = await post()
+    except BaseException:
+        # Nothing was posted that we know of: a retry may send.
+        await store.release(tenant_id, key)
+        raise
+    await store.put(tenant_id, key, message_id)
+    return message_id
+
+
+async def _claim_or_sent(
+    store: SendOnceStore, tenant_id: str, key: str, wait_seconds: float, poll_seconds: float
+) -> str | None:
+    """None once this sender holds the key; the first message id when it was sent already.
+
+    A key claimed by a send still in flight is waited for: its message id once
+    it is recorded, or the key itself once that send failed or its claim
+    lapsed. Raises ProviderUnavailable, nothing posted, if neither comes.
+    """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + wait_seconds
+    while True:
+        if await store.claim(tenant_id, key):
+            return None
+        existing = await store.get(tenant_id, key)
+        if existing is not None:
+            return existing
+        if loop.time() >= deadline:
+            msg = "chat DM with this idempotency key is still being sent"
+            raise ProviderUnavailable(msg)
+        await asyncio.sleep(poll_seconds)
