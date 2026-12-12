@@ -151,6 +151,7 @@ class Settings(BaseSettings):
     # Working days of history the delivery forecast needs before it gives its
     # 50% and 85% dates (3 to 60). An admin's per-tenant setting wins when saved.
     forecast_min_history_days: int = MIN_SAMPLE_DAYS
+    # Left blank it follows chat_provider (directory_follows_chat).
     directory_provider: str = "slack"
     chat_simulator_enabled: bool = False
     # Master switch for the local demo affordances -- today just persona
@@ -265,6 +266,7 @@ class Settings(BaseSettings):
     langfuse_secret_key: str | None = None
     langfuse_project_id: str | None = None
     otel_exporter_otlp_endpoint: str | None = None
+    # The one switch between Slack (the default) and Microsoft Teams ("teams").
     chat_provider: str = "slack"
     issue_tracker_provider: str = "jira"
     vcs_provider: str = "github"
@@ -282,6 +284,15 @@ class Settings(BaseSettings):
     slack_api_base_url: str = "https://slack.com/api"
     slack_retry_attempts: int = 3
     slack_retry_backoff_seconds: float = 0.25
+    # Microsoft Teams: one Entra app registration is both the bot and the reader
+    # of the directory (docs/ops/teams-setup.md). Replies arrive at
+    # /webhooks/chat/teams, so Teams needs a public HTTPS endpoint. Used only
+    # while the tenant has no Teams chat connection set up in admin.
+    teams_app_id: str | None = None
+    teams_app_password: str | None = None
+    teams_tenant_id: str | None = None
+    # Where messages are sent; US government clouds have their own address.
+    teams_service_url: str = "https://smba.trafficmanager.net/teams"
     jira_base_url: str | None = None
     jira_email: str | None = None
     jira_api_token: str | None = None
@@ -394,10 +405,19 @@ class Settings(BaseSettings):
                 raise ValueError("jira_sync_projects board id must not be empty")
         return value
 
+    @model_validator(mode="before")
+    @classmethod
+    def directory_follows_chat(cls, data: object) -> object:
+        """Choosing Teams for chat is enough: its directory comes along unless one is named."""
+        if not isinstance(data, dict) or data.get("directory_provider"):
+            return data
+        follows = "teams" if data.get("chat_provider") == "teams" else "slack"
+        return {**data, "directory_provider": follows}
+
     @field_validator("chat_provider")
     @classmethod
     def validate_chat_provider(cls, value: str) -> str:
-        allowed = {"slack", "fake", "mock_slack"}
+        allowed = {"slack", "teams", "fake", "mock_slack"}
         if value not in allowed:
             message = f"chat_provider must be one of {sorted(allowed)}"
             raise ValueError(message)
@@ -406,7 +426,7 @@ class Settings(BaseSettings):
     @field_validator("directory_provider")
     @classmethod
     def validate_directory_provider(cls, value: str) -> str:
-        allowed = {"slack", "fake", "mock_slack"}
+        allowed = {"slack", "teams", "fake", "mock_slack"}
         if value not in allowed:
             message = f"directory_provider must be one of {sorted(allowed)}"
             raise ValueError(message)
@@ -739,6 +759,18 @@ class Settings(BaseSettings):
         if self.auth_cookie_samesite == "none" and not self.auth_cookie_secure:
             raise ValueError("auth_cookie_secure must be true when auth_cookie_samesite is none")
         self._guard_shared_deployment()
+        if {self.chat_provider, self.directory_provider} == {"slack", "teams"}:
+            # Members carry the ids of the directory they came from, so messages
+            # sent through the other provider would reach nobody.
+            raise ValueError(
+                "chat_provider and directory_provider must name the same chat service: "
+                "leave directory_provider unset and it follows chat_provider"
+            )
+        if (
+            "teams" in {self.chat_provider, self.directory_provider}
+            and urlsplit(self.teams_service_url).scheme != "https"
+        ):
+            raise ValueError("teams_service_url must be an https address")
         if self.auth_provider == "oidc_bff":
             missing = [
                 name

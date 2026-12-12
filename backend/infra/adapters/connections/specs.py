@@ -24,6 +24,7 @@ GITHUB = "github"
 SLACK = "slack"
 EMAIL = "email"
 TEAMS = "teams"
+TEAMS_BOT = "teams_bot"
 GOOGLE_CALENDAR = "google_calendar"
 
 JIRA_CLOUD = "cloud"
@@ -340,6 +341,41 @@ TEAMS_SPEC = ConnectorSpec(
     ),
 )
 
+TEAMS_BOT_SPEC = ConnectorSpec(
+    id=TEAMS_BOT,
+    name="Microsoft Teams chat",
+    description="Check-in messages and the member directory, for organisations that use Teams "
+    "instead of Slack. Used when the server's chat provider is Teams.",
+    purposes=(ConnectorPurpose.CHAT,),
+    fields=(
+        ConnectorField(
+            key="app_id",
+            label="App ID",
+            kind=FieldKind.TEXT,
+            required=True,
+            placeholder="00000000-0000-0000-0000-000000000000",
+            help="The Application (client) ID of the bot's app registration in Microsoft Entra.",
+            routes_secrets=True,
+        ),
+        ConnectorField(
+            key="directory_tenant_id",
+            label="Tenant ID",
+            kind=FieldKind.TEXT,
+            required=True,
+            placeholder="00000000-0000-0000-0000-000000000000",
+            help="The Directory (tenant) ID shown next to the App ID, not a domain name.",
+            routes_secrets=True,
+        ),
+        ConnectorField(
+            key="app_password",
+            label="Client secret",
+            kind=FieldKind.SECRET,
+            required=True,
+            help="The secret's value, from the app registration's Certificates & secrets page.",
+        ),
+    ),
+)
+
 GOOGLE_CALENDAR_SPEC = ConnectorSpec(
     id=GOOGLE_CALENDAR,
     name="Google Calendar",
@@ -376,6 +412,7 @@ ALL_SPECS: tuple[ConnectorSpec, ...] = (
     SLACK_SPEC,
     EMAIL_SPEC,
     TEAMS_SPEC,
+    TEAMS_BOT_SPEC,
     GOOGLE_CALENDAR_SPEC,
 )
 
@@ -403,6 +440,10 @@ class SettingsConnectorCatalog:
             return settings.vcs_provider == "github" and bool(settings.github_token)
         if connector == SLACK:
             return settings.chat_provider == "slack" and bool(settings.slack_bot_token)
+        if connector == TEAMS_BOT:
+            return settings.chat_provider == "teams" and all(
+                (settings.teams_app_id, settings.teams_app_password, settings.teams_tenant_id)
+            )
         if connector == GOOGLE_CALENDAR:
             return settings.calendar_provider == "google" and bool(settings.google_calendar_token)
         return False
