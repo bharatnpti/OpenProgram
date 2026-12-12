@@ -29,6 +29,7 @@ The envelope payload is the same JSON body Slack would POST to the webhook, so b
 - `SlackChatAdapter`: first real adapter, isolated under `infra.adapters.chat`.
 - `ChatWebhookMapper`: inbound provider payload mapper port.
 - `SlackChatWebhookMapper`: Slack-specific inbound mapper.
+- `TeamsChatAdapter` / `TeamsChatWebhookMapper` / `TeamsRequestVerifier`: Microsoft Teams over the Bot Connector. Messages arrive at `/webhooks/chat/teams` and enter the same intake; the router's signature check verifies the connector's signed token. A person is their Entra object ID, and quoting a message sets `thread_id` to that message's id. Setup: [docs/ops/teams-setup.md](../ops/teams-setup.md).
 - `HttpSlackClient`: Slack Web API implementation with bounded retry handling.
 - `SlackSocketModeListener`: Socket Mode intake loop with reconnect backoff and a Redis heartbeat (`RedisSocketHeartbeat`) that backs the `slack_socket` readiness probe.
 - `RedisRateLimiter`: runtime rate-limit seam backed by the Redis container.

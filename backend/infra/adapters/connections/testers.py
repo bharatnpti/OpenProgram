@@ -11,6 +11,7 @@ posts one short message the admin asked for.
 from __future__ import annotations
 
 import asyncio
+import re
 import smtplib
 import ssl
 from collections.abc import Awaitable, Callable, Mapping
@@ -23,6 +24,12 @@ import httpx
 from config.settings import Settings
 from core.domain.connections import ConnectionCheck, ConnectionValues, FieldOption
 from core.domain.errors import ProviderUnavailable
+from infra.adapters.chat.teams_connection import (
+    BOT_SCOPE,
+    GRAPH_BASE_URL,
+    GRAPH_SCOPE,
+    LOGIN_BASE_URL,
+)
 from infra.adapters.connections.specs import (
     EMAIL,
     GITHUB,
@@ -36,12 +43,14 @@ from infra.adapters.connections.specs import (
     SMTP_PLAIN,
     SMTP_SSL,
     TEAMS,
+    TEAMS_BOT,
 )
 from infra.adapters.gitlab.gitlab_adapter import gitlab_api_url
 from infra.adapters.jira.jira_adapter import credentials_from_connection
 from infra.adapters.reports.teams import teams_card_payload
 
 _TIMEOUT_SECONDS = 10.0
+_GUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 
 
 class _CheckFailed(Exception):
@@ -69,6 +78,7 @@ class HttpConnectionTester:
             SLACK: self._slack,
             EMAIL: self._email,
             TEAMS: self._teams,
+            TEAMS_BOT: self._teams_bot,
             GOOGLE_CALENDAR: self._google_calendar,
         }
         check = checks.get(connector)
@@ -224,6 +234,56 @@ class HttpConnectionTester:
         if response.status_code >= 400:
             raise _CheckFailed("Teams refused the webhook URL. Copy it again from the channel.")
         return ConnectionCheck(ok=True, message="Posted a test message to the Teams channel.")
+
+    async def _teams_bot(self, values: Mapping[str, str]) -> ConnectionCheck:
+        for key, label in (("app_id", "app ID"), ("directory_tenant_id", "tenant ID")):
+            if not _GUID.fullmatch(values.get(key, "")):
+                raise _CheckFailed(
+                    f"The {label} must be an ID such as 00000000-0000-0000-0000-000000000000."
+                )
+        async with self._client(LOGIN_BASE_URL, {}) as client:
+            await self._teams_token(client, values, BOT_SCOPE)
+            graph_token = await self._teams_token(client, values, GRAPH_SCOPE)
+        bearer = {"Authorization": f"Bearer {graph_token}"}
+        async with self._client(GRAPH_BASE_URL, bearer) as client:
+            response = await _response(client, "GET", "/users?$select=id&$top=1", "Microsoft Graph")
+        if response.status_code in {401, 403}:
+            raise _CheckFailed(
+                "Signed in, but the app may not read the directory. Grant it the Microsoft "
+                "Graph application permission User.Read.All, with admin consent."
+            )
+        if response.status_code >= 400:
+            raise _CheckFailed("Signed in, but Microsoft Graph answered with an error.")
+        return ConnectionCheck(
+            ok=True,
+            message="Signed in to Microsoft. No message was sent.",
+            details=(("Directory", "readable"),),
+        )
+
+    async def _teams_token(
+        self, client: httpx.AsyncClient, values: Mapping[str, str], scope: str
+    ) -> str:
+        try:
+            response = await client.post(
+                f"/{values['directory_tenant_id']}/oauth2/v2.0/token",
+                data={
+                    "grant_type": "client_credentials",
+                    "client_id": values["app_id"],
+                    "client_secret": values.get("app_password", ""),
+                    "scope": scope,
+                },
+            )
+        except httpx.HTTPError as exc:
+            raise _CheckFailed("Could not reach Microsoft sign-in.") from exc
+        if 400 <= response.status_code < 500 and response.status_code != 429:
+            raise _CheckFailed("Microsoft refused the app ID, client secret or tenant ID.")
+        try:
+            token = response.json().get("access_token")
+        except (ValueError, AttributeError) as exc:
+            raise _CheckFailed("Microsoft sign-in did not answer as expected.") from exc
+        if response.status_code >= 400 or not isinstance(token, str):
+            raise _CheckFailed("Microsoft sign-in did not answer as expected.")
+        return token
 
     async def _google_calendar(self, values: Mapping[str, str]) -> ConnectionCheck:
         base_url = (values.get("base_url") or "https://www.googleapis.com/calendar/v3").rstrip("/")

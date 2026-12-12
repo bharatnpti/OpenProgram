@@ -30,6 +30,7 @@ const PROVIDER_LABELS: Record<string, string> = {
   gitlab: "GitLab",
   google: "Google Calendar",
   slack: "Slack",
+  teams: "Microsoft Teams",
   mock_slack: "Built-in chat",
   fake: "Built-in sample provider",
 };

@@ -24,10 +24,14 @@ from core.ports.repositories import GraphRepository
 # Who a line is about when nothing names them: never a raw chat id.
 UNKNOWN_PERSON = "a team member"
 
-# A chat user id as the chat provider issues them: U or W, then 8 to 11
-# capitals and digits with at least one digit ("U0000TEST01"). A word in
-# capitals ("UNDERSTOOD") has no digit; an issue key ("CHK-12") has a dash.
-CHAT_ID = re.compile(r"(?<![\w/-])[UW](?=[A-Z0-9]*\d)[A-Z0-9]{8,11}(?![\w/-])")
+# A chat user id as the chat providers issue them. Either U or W, then 8 to 11
+# capitals and digits with at least one digit ("U0000TEST01"): a word in
+# capitals ("UNDERSTOOD") has no digit; an issue key ("CHK-12") has a dash. Or a
+# GUID, as a Microsoft directory names people.
+CHAT_ID = re.compile(
+    r"(?<![\w/-])(?:[UW](?=[A-Z0-9]*\d)[A-Z0-9]{8,11}"
+    r"|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})(?![\w/-])"
+)
 
 
 class PersonNames:

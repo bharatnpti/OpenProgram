@@ -133,6 +133,8 @@ from infra.adapters.chat.send_cap import DailySendCap
 from infra.adapters.chat.slack_connection import SIGNING_SECRET
 from infra.adapters.chat.slack_signing import verify_slack_signature
 from infra.adapters.chat.slack_socket import SlackSocketModeListener
+from infra.adapters.chat.teams_auth import TeamsRequestVerifier
+from infra.adapters.chat.teams_connection import TeamsTokenCache
 from infra.adapters.connections.resolver import CachedConnectionResolver
 from infra.adapters.connections.routing import enabled_connector
 from infra.adapters.connections.specs import SettingsConnectorCatalog
@@ -345,6 +347,10 @@ class ServiceRegistry:
     # memory-mode count is not reset each time a provider is built.
     _llm_token_ledger: TokenLedger | None = field(default=None, init=False)
     _chat_send_cap: DailySendCap | None = field(default=None, init=False)
+    # A chat provider is built for each use; its access tokens, and the keys that
+    # incoming Teams messages are checked with, are kept here between uses.
+    _teams_tokens: TeamsTokenCache = field(default_factory=TeamsTokenCache, init=False)
+    _teams_verifier: TeamsRequestVerifier = field(default_factory=TeamsRequestVerifier, init=False)
 
     def graph_repository(self) -> GraphRepository:
         if self.settings.runtime_mode == "memory":
@@ -1056,6 +1062,7 @@ class ServiceRegistry:
             mock_store,
             self._adapter_connections(),
             send_cap=self._chat_send_cap,
+            teams_tokens=self._teams_tokens,
         )
 
     def chat_webhook_mapper(self, provider: str) -> ChatWebhookMapper | None:
@@ -1076,9 +1083,16 @@ class ServiceRegistry:
         # Verify based on the *configured* chat provider, not the URL segment:
         # the mapper treats mock_slack as Slack, and unknown URL paths must not
         # bypass verification. Memory/fake/mock_slack flows stay credential-free.
-        del provider
         if self.settings.runtime_mode != "container":
             return True
+        if self.settings.chat_provider == "teams":
+            # Only the Teams path is open, so the body that was verified is also
+            # read as a Teams message.
+            return provider == "teams" and await self._teams_verifier.verify(
+                await catalog.teams_credentials(self.settings, self.connection_resolver()).get(),
+                headers.get("authorization"),
+                body,
+            )
         if self.settings.chat_provider != "slack":
             return True
         # The tenant's signing secret set in the console wins over the server's.
@@ -1580,7 +1594,7 @@ class ServiceRegistry:
     def directory_provider(self) -> DirectoryProvider:
         if self._directory_provider is None:
             self._directory_provider = catalog.build_directory_provider(
-                self.settings, self._adapter_connections()
+                self.settings, self._adapter_connections(), self._teams_tokens
             )
         return self._directory_provider
 

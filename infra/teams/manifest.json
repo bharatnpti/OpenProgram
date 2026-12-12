@@ -1,0 +1,29 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/teams/v1.16/MicrosoftTeams.schema.json",
+  "manifestVersion": "1.16",
+  "version": "1.0.0",
+  "id": "REPLACE-WITH-APP-ID",
+  "packageName": "com.openprogram.checkins",
+  "developer": {
+    "name": "OpenProgram",
+    "websiteUrl": "https://REPLACE-WITH-YOUR-HOST",
+    "privacyUrl": "https://REPLACE-WITH-YOUR-HOST/privacy",
+    "termsOfUseUrl": "https://REPLACE-WITH-YOUR-HOST/terms"
+  },
+  "name": { "short": "OpenProgram", "full": "OpenProgram check-ins" },
+  "description": {
+    "short": "Daily delivery check-ins",
+    "full": "Asks how your work is going in a direct message and turns the answer into project status."
+  },
+  "icons": { "color": "color.png", "outline": "outline.png" },
+  "accentColor": "#1F2937",
+  "bots": [
+    {
+      "botId": "REPLACE-WITH-APP-ID",
+      "scopes": ["personal"],
+      "supportsFiles": false,
+      "isNotificationOnly": false
+    }
+  ],
+  "validDomains": []
+}

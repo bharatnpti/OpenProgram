@@ -160,6 +160,7 @@ const PROVIDER_NAMES: Record<string, string> = {
   github: "GitHub",
   gitlab: "GitLab",
   slack: "Slack",
+  teams: "Microsoft Teams",
   google: "Google Calendar",
   google_calendar: "Google Calendar",
 };

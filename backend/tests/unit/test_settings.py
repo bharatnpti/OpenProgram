@@ -429,7 +429,7 @@ def test_settings_validate_provider_selectors() -> None:
     assert settings.chat_simulator_enabled is True
 
     with pytest.raises(ValidationError):
-        _settings(secret_key=SECRET_KEY, chat_provider="teams")
+        _settings(secret_key=SECRET_KEY, chat_provider="discord")
     with pytest.raises(ValidationError):
         _settings(secret_key=SECRET_KEY, directory_provider="ldap")
     with pytest.raises(ValidationError):
@@ -549,3 +549,42 @@ def test_a_malformed_json_list_is_refused(monkeypatch: pytest.MonkeyPatch) -> No
 
     with pytest.raises(ValidationError):
         _settings()
+
+
+def test_teams_is_a_chat_and_directory_provider_but_never_mixed_with_slack() -> None:
+    settings = _settings(secret_key=SECRET_KEY, chat_provider="teams", directory_provider="teams")
+    assert settings.chat_provider == settings.directory_provider == "teams"
+    _settings(secret_key=SECRET_KEY, chat_provider="teams", directory_provider="fake")
+
+    with pytest.raises(ValidationError, match="same chat service"):
+        _settings(secret_key=SECRET_KEY, chat_provider="teams", directory_provider="slack")
+    with pytest.raises(ValidationError, match="same chat service"):
+        _settings(secret_key=SECRET_KEY, chat_provider="slack", directory_provider="teams")
+
+
+def test_teams_messages_only_go_to_an_https_address() -> None:
+    with pytest.raises(ValidationError, match="teams_service_url"):
+        _settings(
+            secret_key=SECRET_KEY,
+            chat_provider="teams",
+            teams_service_url="http://smba.example/teams",
+        )
+    # A server on Slack starts whatever the Teams settings say.
+    assert _settings(secret_key=SECRET_KEY, teams_service_url="").chat_provider == "slack"
+
+
+def test_one_setting_switches_between_slack_and_teams_and_slack_is_the_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("OPENPROGRAM_CHAT_PROVIDER", raising=False)
+    # Docker Compose passes an unset directory on as an empty one.
+    monkeypatch.setenv("OPENPROGRAM_DIRECTORY_PROVIDER", "")
+    default = _settings(secret_key=SECRET_KEY)
+    assert (default.chat_provider, default.directory_provider) == ("slack", "slack")
+
+    monkeypatch.setenv("OPENPROGRAM_CHAT_PROVIDER", "teams")
+    teams = _settings(secret_key=SECRET_KEY)
+    assert (teams.chat_provider, teams.directory_provider) == ("teams", "teams")
+
+    monkeypatch.setenv("OPENPROGRAM_DIRECTORY_PROVIDER", "fake")
+    assert _settings(secret_key=SECRET_KEY).directory_provider == "fake"
